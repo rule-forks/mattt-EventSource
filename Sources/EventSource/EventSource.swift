@@ -264,9 +264,7 @@ public actor EventSource {
                 }
                 seenFields.insert("id")
             case "retry":
-                if fieldValue.utf8.allSatisfy({ (0x30...0x39).contains($0) }),
-                    let milliseconds = Int(fieldValue)
-                {
+                if let milliseconds = Int(fieldValue), milliseconds > 0 {
                     reconnectionTime = milliseconds
                     currentRetry = milliseconds
                 }
@@ -543,9 +541,7 @@ public actor EventSource {
                     // wait for the reconnection delay before retrying.
                     if !isFirstAttempt {
                         let delay = await parser.getReconnectionTime()  // in milliseconds
-                        try await sleepInSteps(
-                            nanoseconds: reconnectionDelayNanoseconds(milliseconds: delay)
-                        )
+                        try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000)
                     }
 
                     isFirstAttempt = false
@@ -727,13 +723,11 @@ public actor EventSource {
                     parser: Parser
                 ) async throws {
                     let backend = AsyncHTTPClientBackend()
+                    let timeoutSeconds = max(1.0, session.configuration.timeoutIntervalForResource)
+                    let timeoutNanos = Int64(min(timeoutSeconds * 1_000_000_000, Double(Int64.max)))
                     let (response, byteStream) = try await backend.execute(
                         currentRequest,
-                        timeout: .nanoseconds(
-                            resourceTimeoutNanoseconds(
-                                seconds: session.configuration.timeoutIntervalForResource
-                            )
-                        )
+                        timeout: .nanoseconds(timeoutNanos)
                     )
                     try validateHTTPResponse(response)
                     readyState = .open
@@ -756,74 +750,6 @@ public actor EventSource {
             }
         }
     #endif
-}
-
-/// Converts a reconnection time in milliseconds to nanoseconds for `Task.sleep(nanoseconds:)`.
-///
-/// The server sets the reconnection time with the `retry` field,
-/// which can be any value up to `Int.max`.
-/// Values too large to express in nanoseconds saturate at `UInt64.max`
-/// instead of overflowing.
-/// Negative values become zero.
-func reconnectionDelayNanoseconds(milliseconds: Int) -> UInt64 {
-    let (nanoseconds, overflow) = UInt64(max(milliseconds, 0))
-        .multipliedReportingOverflow(by: 1_000_000)
-    return overflow ? .max : nanoseconds
-}
-
-/// The longest wait, in nanoseconds, for one call to `Task.sleep(nanoseconds:)`.
-///
-/// In Swift 6.1 and earlier runtimes,
-/// `Task.sleep(nanoseconds:)` passes the duration to `dispatch_time`
-/// as a signed 64-bit value.
-/// A duration of 2^63 nanoseconds or more becomes negative,
-/// so the sleep returns at once.
-/// One hour is far below that limit on every runtime.
-let maximumSleepStepNanoseconds: UInt64 = 3_600 * 1_000_000_000
-
-/// Waits for the given number of nanoseconds,
-/// in steps of at most `maximumStep` nanoseconds.
-///
-/// Each step is one call to `sleep`,
-/// so a cancelled task stops waiting at once.
-/// A duration of zero calls `sleep` once with zero,
-/// which checks for cancellation without waiting.
-///
-/// - Parameters:
-///   - duration: The total time to wait, in nanoseconds.
-///   - maximumStep: The longest wait for one call to `sleep`. Must be greater than zero.
-///   - sleep: The function that waits for one step.
-///            Defaults to `Task.sleep(nanoseconds:)`.
-func sleepInSteps(
-    nanoseconds duration: UInt64,
-    maximumStep: UInt64 = maximumSleepStepNanoseconds,
-    sleep: (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
-) async throws {
-    precondition(maximumStep > 0, "maximumStep must be greater than zero")
-    var remaining = duration
-    repeat {
-        let step = min(remaining, maximumStep)
-        try await sleep(step)
-        remaining -= step
-    } while remaining > 0
-}
-
-/// Converts a resource timeout in seconds to nanoseconds
-/// for the AsyncHTTPClient transport.
-///
-/// The value comes from `URLSessionConfiguration.timeoutIntervalForResource`.
-/// Values less than one second, and NaN, become one second.
-/// Values of 2^63 nanoseconds or more, including infinity,
-/// saturate at `Int64.max`.
-/// AsyncHTTPClient adds the timeout to the current time,
-/// and SwiftNIO caps a sum that overflows at `NIODeadline.distantFuture`,
-/// so the request has no deadline.
-func resourceTimeoutNanoseconds(seconds: TimeInterval) -> Int64 {
-    // `max(1, .nan)` returns 1.
-    let nanoseconds = max(1, seconds) * 1_000_000_000
-    // `Double(Int64.max)` rounds up to 2^63, which `Int64` cannot hold.
-    guard nanoseconds < 0x1p63 else { return .max }
-    return Int64(nanoseconds)
 }
 
 /// A type alias for `EventSource.Event`.

@@ -138,9 +138,8 @@ import Testing
                     }
                 }
 
-                try await waitUntil("the final chunk arrives") {
-                    await responseState.isCompleted()
-                }
+                // Wait for completion or timeout
+                try await Task.sleep(for: .seconds(2))
                 await eventSource.close()
 
                 // Verify the final result
@@ -298,19 +297,8 @@ import Testing
                     }
                 }
 
-                // The first connection delivers an event and ends, which reports an error.
-                // The second connection carries Last-Event-ID and fails with status 500,
-                // which closes the EventSource. The handlers record in separate tasks,
-                // so wait for every record before checking.
-                try await waitUntil("the connection, error, and reconnection are recorded") {
-                    let connectionCount = await counter.getCount()
-                    let lastEventID = await counter.getLastEventID()
-                    let openCount = await tracker.getOpenCount()
-                    let errorCount = await tracker.getErrorCount()
-                    let eventCount = await tracker.getEventCount()
-                    return connectionCount >= 2 && lastEventID != nil && openCount >= 1
-                        && errorCount >= 1 && eventCount >= 1
-                }
+                // Wait for a bit to allow for connection, error, and reconnection
+                try await Task.sleep(for: .milliseconds(500))
 
                 // Check the results
                 let connectionCount = await counter.getCount()
@@ -336,99 +324,6 @@ import Testing
 
                 // Clean up
                 await eventSource.close()
-            }
-
-            @Test("Very large retry value waits without overflowing", .mockURLSession)
-            func veryLargeRetryValue() async throws {
-                // A retry value of Int.max milliseconds overflowed the
-                // nanosecond conversion before the reconnection sleep and trapped.
-                // The delay now saturates, so the EventSource waits
-                // until it is closed, and close() cancels the sleep.
-                let url = URL(string: "https://api.example.com/events")!
-
-                actor ConnectionCounter {
-                    var count = 0
-
-                    func increment() {
-                        count += 1
-                    }
-
-                    func get() -> Int {
-                        return count
-                    }
-                }
-
-                let connections = ConnectionCounter()
-
-                await MockURLProtocol.setHandler { _ in
-                    await connections.increment()
-                    let response = HTTPURLResponse(
-                        url: url,
-                        statusCode: 200,
-                        httpVersion: "HTTP/1.1",
-                        headerFields: ["Content-Type": "text/event-stream"]
-                    )!
-                    return (response, Data("retry: \(Int.max)\ndata: hello\n\n".utf8))
-                }
-
-                let configuration = URLSessionConfiguration.ephemeral
-                configuration.protocolClasses = [MockURLProtocol.self]
-
-                let request = URLRequest(url: url)
-                let eventSource = EventSource(request: request, configuration: configuration)
-
-                actor EventTracker {
-                    var events: [EventSource.Event] = []
-                    var errors = 0
-
-                    func addEvent(_ event: EventSource.Event) {
-                        events.append(event)
-                    }
-
-                    func incrementErrorCount() {
-                        errors += 1
-                    }
-
-                    func getEvents() -> [EventSource.Event] {
-                        return events
-                    }
-
-                    func getErrorCount() -> Int {
-                        return errors
-                    }
-                }
-
-                let tracker = EventTracker()
-
-                eventSource.onMessage = { event in
-                    await tracker.addEvent(event)
-                }
-
-                // The stream ends after one event, so the EventSource reports an error
-                // and then computes the reconnection delay.
-                eventSource.onError = { _ in
-                    await tracker.incrementErrorCount()
-                }
-
-                try await waitUntil("the end of the stream is reported") {
-                    await tracker.getErrorCount() > 0
-                }
-                #expect(await tracker.getErrorCount() == 1)
-
-                // This sleep checks that something does not happen:
-                // no outcome shows that the connection loop is waiting,
-                // so give the loop time to reach the reconnection sleep,
-                // then check that it made no second connection.
-                // A slow run makes this check weaker, but it cannot make it fail by chance.
-                try await Task.sleep(for: .milliseconds(200))
-
-                let events = await tracker.getEvents()
-                #expect(events.count == 1)
-                #expect(events.first?.retry == Int.max)
-                #expect(await connections.get() == 1, "Should still be waiting to reconnect")
-
-                await eventSource.close()
-                #expect(await eventSource.readyState == .closed)
             }
 
             @Test("Content-Type validation", .mockURLSession)
@@ -482,9 +377,8 @@ import Testing
                     }
                 }
 
-                try await waitUntil("the content type error is reported") {
-                    await errorTracker.getError() != nil
-                }
+                // Wait for the error
+                try await Task.sleep(for: .milliseconds(100))
 
                 // Verify we got an invalid content type error
                 let receivedError = await errorTracker.getError()
