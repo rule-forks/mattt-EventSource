@@ -1,262 +1,88 @@
-# EventSource
+# mattt-EventSource
 
-A lightweight, spec-compliant Server-Sent Events (SSE) client for Swift.
+Building this package gives a work under the AGPL 3.0 (`LICENSE`) or under rule.codes' commercial licence, sold at https://rule.codes.
 
-## Features
+A fork of `mattt/EventSource`. Not affiliated with `mattt`.
 
-- [x] Full implementation of the [Server-Sent Events specification][spec]
-- [x] Automatic connection management and reconnection with configurable retry intervals
-- [x] Event parsing that handles all standard fields (`id`, `event`, `data`, `retry`)
-- [x] Support for different line break formats (`LF`, `CR`, `CRLF`)
-- [x] Multi-line data aggregation
-- [x] `AsyncSequence` support for streaming events
-- [x] Works on all Apple platforms and Linux, with event parsing on WASI
+The API of [EventSource](https://github.com/mattt/EventSource) 1.6.1, a client for server-sent events, over rule.codes.
 
-## Requirements
+Code that is written against EventSource builds against this package when its manifest changes the lines below. The module is still `EventSource`. One difference can change what a program receives: an event that the end of the stream cuts off, before the empty line that ends it, is discarded, as the HTML standard asks. EventSource delivers it. Read [What differs](#what-differs-from-eventsource-161) first when your server ends its last event without an empty line.
 
-- Swift 6.0+ / Xcode 16+
-
-## Installation
-
-### Swift Package Manager
-
-Add the following to your `Package.swift` file:
+| EventSource's name | What gives it here |
+|---|---|
+| `EventSource.Parser`, `events`, `AsyncServerSentEventsSequence` | [whatwg-html](https://github.com/rule-codes/whatwg-html), rule.codes' reader of the event stream format of the HTML standard |
+| `EventSource`: opening, checking the answer, reconnecting, `Last-Event-ID` | The server-sent events connection of [http-client](https://github.com/rule-codes/http-client) |
+| `URLRequest` and `URLSessionConfiguration` | Foundation's URLSession sends the request as you made it, with your configuration |
+| The trait `AsyncHTTPClient` | [AsyncHTTPClient](https://github.com/rule-forks/swift-server-async-http-client), as in the original: on Linux, a connection that fails over URLSession goes on over AsyncHTTPClient. It stays, because its errors reach `onError` and its TLS is BoringSSL's, which rule.codes does not replace |
 
 ```swift
-dependencies: [
-    .package(url: "https://github.com/mattt/EventSource.git", from: "1.4.0")
-]
+// The original
+.package(url: "https://github.com/mattt/EventSource.git", from: "1.6.1")
+.product(name: "EventSource", package: "EventSource")
+
+// This fork
+.package(url: "https://github.com/rule-forks/mattt-EventSource", branch: "main")
+.product(name: "EventSource", package: "mattt-EventSource")
 ```
 
-### AsyncHTTPClient support
+The trait keeps its name: `traits: ["AsyncHTTPClient"]` stands at the end of the `.package` line as before.
 
-EventSource can optionally integrate with
-[AsyncHTTPClient](https://github.com/swift-server/async-http-client)
-through a package trait (Swift 6.1+):
+On Apple platforms the manifest also declares at least version 27 for each platform it builds for, because this package does:
 
 ```swift
-dependencies: [
-    .package(
-        url: "https://github.com/mattt/EventSource.git",
-        from: "1.4.0",
-        traits: ["AsyncHTTPClient"]
-    )
-]
+platforms: [.macOS("27.0"), .iOS("27.0")]
 ```
 
-Build and test with the trait enabled:
+SwiftPM names a package by the last part of its URL, so the `package:` name changes in every product the manifest takes from it. A target that takes EventSource by the name `"EventSource"` alone also changes to `.product(…)` as above.
 
-```bash
-swift build --traits AsyncHTTPClient
-swift test --traits AsyncHTTPClient
+Where another dependency still takes the original, the root package can point it here with a mirror, with the original's URL exactly as that dependency writes it, `.git` included. That works only once this package has version tags, because such a dependency asks for a version; until then the two cannot stand in one build:
+
+```sh
+swift package config set-mirror --original https://github.com/mattt/EventSource.git --mirror https://github.com/rule-forks/mattt-EventSource
 ```
 
-> [!NOTE]
-> `AsyncHTTPClient` uses SwiftNIO instead of Foundation URL Loading System.
-> If traffic is routed through `AsyncHTTPClient`, `URLProtocol`-based interception
-> does not apply.
-> On Linux, EventSource starts with URLSession transport and switches to
-> AsyncHTTPClient only after a retryable URLSession failure. Once switched,
-> that EventSource instance continues using AsyncHTTPClient for reconnect attempts.
+Name the branch `main`: there are no version tags until rule.codes' packages have theirs. It builds with Swift 6.4 for Linux and is made for macOS, iOS, tvOS, watchOS and visionOS 27. No rule.codes package depends on this one.
 
-### WASI support
+## What differs from EventSource 1.6.1
 
-WASI doesn’t support sockets, so Foundation doesn’t have URLSession, URLRequest, or HTTPURLResponse, and EventSource’s AsyncHTTPClient trait isn’t supported. WASI doesn’t have a URL-loading system either, so `EventSource` cannot open connections.
+The public API is the same, declaration for declaration. Each difference in behaviour follows the [HTML standard](https://html.spec.whatwg.org/multipage/server-sent-events.html). `rule codes fork input` gives both packages the same streams and answers, made from a seed by `Tests/Same Input`, and finds these differences and no other:
 
-Instead, fetch bytes with your own runtime's networking stack, and parse them using `AsyncSequence.events` or directly with `EventSource.Parser`. (For more information see [Parsing Server-Sent Events Directly](#parsing-server-sent-events-directly).)
+- input `an event that the end of the stream cuts off`: discarded here, and its ID does not count for the next connection, so the server sends the event again. The standard: "Once the end of the file is reached, any pending data must be discarded." The original delivers it, also when the connection broke in the middle of the event. `Parser.finish()` ends the stream here and starts a new one.
+- input `a byte-order mark after the start of the stream`: part of the text here. The standard has one, at the start of the stream. The original removes it from the start of each line.
+- input `a retry time of zero or with a sign`: zero counts here, and a sign makes the field invalid, because the standard asks for ASCII digits alone. The original ignores zero and reads `+5` as 5.
+- input `a retry time beyond Int`: the longest time an `Int` holds here, because the value is made of digits. The original ignores it.
+- input `a combining character after a colon, a space or a null`: the colon still ends the field's name here, the space is still removed, and an ID with a null is still ignored, because the standard reads code points. The original compares whole characters and misses all three.
+- input `a type that only starts with text/event-stream`: refused here, as `text/event-streams` is another type. The original accepts it.
 
-## Usage
+These tests of the original fail. Each ends its stream without the empty line that ends an event, and expects the event:
 
-### Connecting to an EventSource
+- test `EventSourceTests.ParserTests.CommentAndLineTests.finalLineUnterminatedIsProcessedByCurrentFinishLogic()`: its own comment says that the standard discards the event.
+- test `EventSourceTests.ParserTests.CommentAndLineTests.mixedCommentsAndEvents()`: the second event is cut off.
+- test `EventSourceTests.ParserTests.RetryFieldTests.retryWithData()`: the one event is cut off.
+- test `EventSourceTests.AsyncEventsSequenceTests.eventWithAllFields()`: the one event is cut off.
+- test `EventSourceTests.AsyncEventsSequenceTests.multipleEventsParsing()`: the second event is cut off. The test then reads it from the array and ends its process.
+- test `EventSourceTests.AsyncEventsSequenceTests.CommentTests.comments()`: the one event is cut off.
+- test `EventSourceTests.AsyncEventsSequenceTests.MultilineDataTests.multipleDataLines()`: the one event is cut off.
+- test `EventSourceTests.AsyncEventsSequenceTests.RetryFieldTests.retryWithData()`: the one event is cut off.
+- test `EventSourceTests.IntegrationTests.EventSourceAPITests.tokenStreaming()`: the third event is cut off.
+- test `EventSourceTests.IntegrationTests.URLSessionBytesAPITests.decodeTokenChunks()` on macOS: the third event is cut off. The test then reads it from the array and ends its process.
+- test `EventSourceTests.IntegrationTests.URLSessionBytesAPITests.postRequestIntegration()` on macOS: the third event is cut off.
+- test `EventSourceTests.IntegrationTests.URLSessionBytesAPITests.parseSSEEvents()` on macOS: the second event is cut off. The test then reads it from the array and ends its process.
+- test `EventSourceTests.IntegrationTests.URLSessionBytesAPITests.complexSSEEvent()` on macOS: the second event is cut off. The test then reads it from the array and ends its process.
+- test `EventSourceTests.IntegrationTests.URLSessionBytesAPITests.realWorldStreaming()` on macOS: the second event is cut off.
 
-Create an `EventSource` with a URL to establish
-a persistent connection to an SSE endpoint.
-The API mirrors the JavaScript [EventSource interface][mdn]
-with event handlers for connection lifecycle management.
+One more fails for the same rule on the ID:
 
-```swift
-import EventSource
-import Foundation
+- test `EventSourceTests.ParserTests.EventFieldTests.eventWithID()`: it asks for the last event ID after `id: 123` and before the empty line. Here the ID counts at the empty line, as the standard's steps for browsers say: an ID that counts before its event is complete makes the server skip that event when the stream breaks there.
 
-// Initialize with SSE endpoint URL
-let sse = EventSource(url: URL(string: "https://example.com/events")!)
+What neither comparison shows:
 
-// Create an EventSource with the URL
-let sse = EventSource(url: url)
-
-// Set up event handlers
-sse.onOpen = {
-    print("Connection established")
-}
-
-sse.onMessage = { e in
-    print("Received event: \(e.event): \(e.data)")
-}
-
-sse.onError = { error in
-    if let error = error {
-        print("Error: \(error)")
-    } else {
-        print("Connection closed")
-    }
-}
-
-// Later, when done
-Task {
-    await sse.close()
-}
-```
-
-### Processing an AsyncSequence of Server-Sent Events
-
-Alternatively, you can process server-sent event data with
-Swift's modern `AsyncSequence` API for greater flexibility and control.
-Use this approach when you need custom request configuration
-or direct integration with existing async / URL Loading System code.
-
-```swift
-import EventSource
-import Foundation
-
-Task {
-    // Create a request to the SSE endpoint
-    let url = URL(string: "https://example.com/events")!
-    let request = URLRequest(url: url)
-
-    do {
-        let (stream, _) = try await URLSession.shared.bytes(for: request)
-
-        // Iterate through events as they arrive
-        for try await event in stream.events {
-            switch event.event {
-            case "update":
-                handleUpdate(event.data)
-            case "error":
-                handleError(event.data)
-            default:
-                print("Received: \(event.data)")
-            }
-        }
-    } catch {
-        print("Stream error: \(error.localizedDescription)")
-    }
-}
-```
-
-### Parsing Server-Sent Events Directly
-
-Use the low-level parser directly to process raw SSE data.
-This approach is ideal for custom networking stacks, testing,
-or scenarios where you need precise control over state management.
-
-```swift
-import EventSource
-import Foundation
-
-// Create a parser instance
-let parser = EventSource.Parser()
-
-// Process raw SSE data byte-by-byte
-let rawData = """
-    id: 123
-    event: update
-    data: {"key": "value"}
-
-    data: Another message
-
-    """.utf8
-
-// Parse the data
-Task {
-    // Feed bytes to the parser
-    for byte in rawData { await parser.consume(byte) }
-    await parser.finish()
-
-    // Extract all parsed events
-    while let event = await parser.getNextEvent() {
-        handleEvent(event)
-    }
-
-    // Access state for reconnection logic
-    print("Last Event ID: \(await parser.getLastEventId())")
-    print("Reconnection time: \(await parser.getReconnectionTime())ms")
-}
-```
-
-## Examples
-
-### Working with Streaming APIs
-
-Inference providers like Anthropic and OpenAI offer APIs
-with endpoints that stream tokens as they're generated.
-Here's a simplified example of how you might consume server-sent events
-for such an API:
-
-```swift
-import EventSource
-import Foundation
-
-// Simple model for LLM token streaming
-struct TokenChunk: Codable {
-    let text: String
-    let isComplete: Bool
-}
-
-// Create a request to the LLM streaming endpoint
-let url = URL(string: "https://api.example.com/completions")!
-var request = URLRequest(url: url)
-request.httpMethod = "POST"
-request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-request.setValue("Bearer YOUR_API_KEY", forHTTPHeaderField: "Authorization")
-
-// Track the full response
-var completedText = ""
-
-// Process the stream asynchronously
-Task {
-    do {
-        // Get a byte stream from URLSession
-        let (byteStream, response) = try await URLSession.shared.bytes(for: request)
-
-        // Ensure response is valid
-        guard let httpResponse = response as? HTTPURLResponse,
-            httpResponse.statusCode == 200,
-            let contentType = httpResponse.value(forHTTPHeaderField: "Content-Type"),
-            contentType.contains("text/event-stream")
-        else {
-            throw NSError(domain: NSURLErrorDomain,
-                        code: NSURLErrorBadServerResponse,
-                        userInfo: nil)
-        }
-
-        let decoder = JSONDecoder()
-
-        // Stream events asynchronously
-        for try await event in byteStream.events {
-            // Decode each chunk as it arrives
-            let chunk = try decoder.decode(TokenChunk.self,
-                                           from: Data(event.data.utf8))
-
-            // Add the new token to our result
-            completedText += chunk.text
-            print("Text so far: \(completedText)")
-
-            // Check if the response is complete
-            if chunk.isComplete {
-                print("Final response: \(completedText)")
-                break
-            }
-        }
-    } catch {
-        print("Stream error: \(error.localizedDescription)")
-    }
-}
-```
+- An answer that is refused, for its status or its type, delivers no event here. On Linux the original can still deliver the events in it, before or after it reports the refusal, can call `onError` once more with `nil`, can send one more request, and can call `onOpen` after the first events: which of these happens differs from run to run.
+- `onOpen`, `onMessage` and `onError` can be read, and setting one to `nil` removes it, as the standard says of event handlers. In the original, reading one ends the process, and setting `nil` does nothing. A handler set here also counts at once.
+- `readyState` is already `.connecting` or `.closed` when `onError` is called, in the order of the standard. The original changes it afterwards.
+- `maximumFinalizationEventCount` keeps its value and has no effect, because the end of a stream delivers no event.
+- With the trait `AsyncHTTPClient` on Linux, a connection that breaks in the middle of a stream calls `onError` and waits the reconnection time before it goes on over AsyncHTTPClient. The original goes on at once, without telling.
 
 ## License
 
-This project is available under the MIT license.
-See the LICENSE file for more info.
-
-[mdn]: https://developer.mozilla.org/en-US/docs/Web/API/EventSource
-[spec]: https://html.spec.whatwg.org/multipage/server-sent-events.html#the-eventsource-interface
+This package's own code is under AGPL 3.0 only, in `LICENSE`. rule.codes sells a commercial licence for it at https://rule.codes. The names, tests and API of EventSource are Mattt's, under the MIT licence in `LICENSE-MIT`.
