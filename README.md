@@ -1,8 +1,8 @@
 # mattt-EventSource
 
-Building this package gives a work under the AGPL 3.0 (`LICENSE`) or under rule.codes' commercial licence, sold at https://rule.codes.
+A fork of [mattt/EventSource](https://github.com/mattt/EventSource) 1.6.1: its API over rule.codes' packages. Not affiliated with mattt.
 
-A fork of `mattt/EventSource`. Not affiliated with `mattt`.
+The original is the work of mattt, under the MIT licence, and is available at the link above. Its code in this fork keeps that licence and its notice (`LICENSE-MIT`). rule.codes' own code is under the AGPL 3.0 only, so the package as a whole is under the AGPL 3.0 (`LICENSE`), or under the [commercial licence](https://rule.codes/licence), which is not on sale yet.
 
 The API of [EventSource](https://github.com/mattt/EventSource) 1.6.1, a client for server-sent events, over rule.codes.
 
@@ -85,6 +85,11 @@ What neither comparison shows:
 - `maximumFinalizationEventCount` keeps its value and has no effect, because the end of a stream delivers no event.
 - With the trait `AsyncHTTPClient` on Linux, a connection that breaks in the middle of a stream calls `onError` and waits the reconnection time before it goes on over AsyncHTTPClient. The original goes on at once, without telling.
 
+## Notice
+
+The names, tests and API of EventSource are Mattt's, under the MIT licence in `LICENSE-MIT`.
+
 ## License
 
-This package's own code is under AGPL 3.0 only, in `LICENSE`. rule.codes sells a commercial licence for it at https://rule.codes. The names, tests and API of EventSource are Mattt's, under the MIT licence in `LICENSE-MIT`.
+- rule.codes' own code: the AGPL 3.0 only (`LICENSE`), or the [commercial licence](https://rule.codes/licence), which is not on sale yet.
+- The original's code: the MIT licence (`LICENSE-MIT`).
